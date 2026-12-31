@@ -307,6 +307,11 @@ export class SpaceBackdrop {
     this.root.position.copy(position)
   }
 
+  public setGalaxyZoomDim(dim: number) {
+    const mat = this.milkyWay.material as THREE.MeshBasicMaterial
+    mat.opacity = 0.55 * Math.max(0.16, Math.min(1, dim))
+  }
+
   public update(delta: number) {
     this.time += delta
     this.starMaterial.uniforms.uTime.value = this.time

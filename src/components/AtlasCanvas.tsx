@@ -86,7 +86,7 @@ interface SearchHit {
 
 interface AirTouchTarget {
   id: string
-  kind: 'layer' | 'place' | 'reset' | 'zoomRegion' | 'locate'
+  kind: 'layer'
   el: HTMLButtonElement
   onActivate: () => void
 }
@@ -801,12 +801,16 @@ export function AtlasCanvas({
     let leftZoomDir: -1 | 0 | 1 = 0
     let lastLeftSeenAt = 0
 
-    // Single-hand temporal continuity tracker (prevents MediaPipe sideways-fist label flips!)
-    let lastSingleSide: 'left' | 'right' | null = null
+    // Single-hand temporal + anatomical voting lock (prevents mid-drag fist flips without broken screen zones!)
+    let lockedSingleSide: 'left' | 'right' | null = null
+    let lockedConfidence = 0
     let lastSinglePos: { x: number; y: number } | null = null
     let lastSingleAt = 0
+    let leftVote = 0
+    let rightVote = 0
+    let leftConfirmFrames = 0
 
-    // Inertial globe physics
+    // Inertial globe physics (pan ONLY; zoom stops crisply on release)
     let velLng = 0
     let velLat = 0
     let velZoom = 0
@@ -817,7 +821,9 @@ export function AtlasCanvas({
       velZoom = 0
     }
 
-    // Intentional Air-Click on HUD buttons (only when idle & hovering button)
+    // Intentional Air-Click ONLY on Tema Globe buttons after short hover dwell
+    let hoverTargetId: string | null = null
+    let hoverTargetSince = 0
     let lastAirClickAt = 0
 
     let lastBadge = ''
@@ -852,6 +858,8 @@ export function AtlasCanvas({
     }
 
     const collectAirTargets = (): AirTouchTarget[] => {
+      // ONLY Tema Globe buttons use gesture air-click so right-hand map dragging
+      // near bottom/right HUD panels NEVER triggers flyToPlace zoom changes!
       const list: AirTouchTarget[] = []
       for (const opt of LAYER_OPTIONS) {
         const el = layerBtnRefs.current[opt.id]
@@ -864,49 +872,6 @@ export function AtlasCanvas({
           })
         }
       }
-      for (const p of QUICK_PLACES) {
-        const el = placeBtnRefs.current[p.id]
-        if (el) {
-          list.push({
-            id: `place:${p.id}`,
-            kind: 'place',
-            el,
-            onActivate: () => flyToPlace(p.lng, p.lat, p.zoom, p.label),
-          })
-        }
-      }
-      if (locateBtnRef.current) {
-        list.push({
-          id: 'locate',
-          kind: 'locate',
-          el: locateBtnRef.current,
-          onActivate: () => locateMe(),
-        })
-      }
-      if (resetBtnRef.current) {
-        list.push({
-          id: 'reset',
-          kind: 'reset',
-          el: resetBtnRef.current,
-          onActivate: () => resetGlobe(),
-        })
-      }
-      if (regionZoomBtnRef.current && selectedRegionRef.current && !selectedRegionRef.current.loading) {
-        const reg = selectedRegionRef.current
-        list.push({
-          id: 'zoomRegion',
-          kind: 'zoomRegion',
-          el: regionZoomBtnRef.current,
-          onActivate: () => {
-            if (activeLayerRef.current === 'terrain') selectLayer('streets', true)
-            flyToPlace(
-              reg.lng,
-              reg.lat,
-              Math.min(18.5, Math.max(zoomDisplayRef.current + 3.6, 17.2))
-            )
-          },
-        })
-      }
       return list
     }
 
@@ -914,9 +879,7 @@ export function AtlasCanvas({
       const targets = collectAirTargets()
       for (const t of targets) {
         const r = t.el.getBoundingClientRect()
-        const padX = t.kind === 'layer' ? 16 : 10
-        const padY = t.kind === 'layer' ? 9 : 10
-        if (px >= r.left - padX && px <= r.right + padX && py >= r.top - padY && py <= r.bottom + padY) {
+        if (px >= r.left - 10 && px <= r.right + 10 && py >= r.top - 6 && py <= r.bottom + 6) {
           return t
         }
       }
@@ -1009,10 +972,11 @@ export function AtlasCanvas({
           const curlCount =
             (idxCurl ? 1 : 0) + (midCurl ? 1 : 0) + (rngCurl ? 1 : 0) + (pnkCurl ? 1 : 0)
 
-          // In @mediapipe/tasks-vision HandLandmarker on standard un-mirrored video:
-          // 'Left'  = user's physical LEFT hand  (screen-left on mirrored display)
-          // 'Right' = user's physical RIGHT hand (screen-right on mirrored display)
+          // handTracker.ts already swaps raw unmirrored MediaPipe labels to true physical hands:
+          // 'Left' = user's physical LEFT hand (Zoom ONLY)
+          // 'Right' = user's physical RIGHT hand (Pan/Geser ONLY)
           const mpSide: 'left' | 'right' = hd.handedness === 'Left' ? 'left' : 'right'
+          const mpScore = hd.score ?? 0.85
 
           const isFist = curlCount >= 3 && !idxExt && !midExt
           const isPinch = pinchRatio < 0.45
@@ -1021,6 +985,7 @@ export function AtlasCanvas({
           return {
             raw: hd,
             mpSide,
+            mpScore,
             thumb,
             index,
             palm,
@@ -1035,59 +1000,121 @@ export function AtlasCanvas({
         })
         .sort((a, b) => a.palm.x - b.palm.x)
 
-      // ------------------------------------------------------------------
-      // STRICT LEFT vs RIGHT HAND ASSIGNMENT (Zero Swap, Zero Mid-Drag Flip!)
-      // ------------------------------------------------------------------
-      let leftHand: (typeof parsed)[number] | null = null
-      let rightHand: (typeof parsed)[number] | null = null
-
-      if (parsed.length >= 2) {
-        // Two hands visible on mirrored screen: leftmost is ALWAYS Tangan Kiri, rightmost is ALWAYS Tangan Kanan!
-        leftHand = parsed[0]
-        rightHand = parsed[parsed.length - 1]
-        lastSingleSide = null
-        lastSinglePos = null
-      } else if (parsed.length === 1) {
-        const single = parsed[0]
-        let side: 'left' | 'right'
-
-        if (rightGrabbed && now - lastRightSeenAt < 400) {
-          // Sticky clutch lock: Right hand stays Right hand even when dragged all the way across the left side!
-          side = 'right'
-        } else if (leftZoomPinched && now - lastLeftSeenAt < 400) {
-          // Sticky zoom lock: Left hand stays Left hand while zooming!
-          side = 'left'
-        } else if (
-          lastSingleSide !== null &&
-          lastSinglePos !== null &&
-          now - lastSingleAt < 240 &&
-          Math.hypot(single.palm.x - lastSinglePos.x, single.palm.y - lastSinglePos.y) < 135
-        ) {
-          // Keep smooth identity across consecutive frames unless clearly moved to opposite edge with high-confidence MP label
-          if (single.palm.x > w * 0.64 && single.mpSide === 'right') side = 'right'
-          else if (single.palm.x < w * 0.34 && single.mpSide === 'left') side = 'left'
-          else side = lastSingleSide
+      // Deduplicate overlapping ghost detections on a single rotated fist/hand
+      const deduped: typeof parsed = []
+      for (const cand of parsed) {
+        const dupIdx = deduped.findIndex(
+          (ex) =>
+            Math.hypot(ex.palm.x - cand.palm.x, ex.palm.y - cand.palm.y) <
+            Math.max(ex.handScale, cand.handScale) * 1.15
+        )
+        if (dupIdx >= 0) {
+          if (cand.mpScore > deduped[dupIdx].mpScore) {
+            deduped[dupIdx] = cand
+          }
         } else {
-          // Fresh hand acquisition: combine MediaPipe handedness + screen zone guard against sideways-fist flips
-          if (single.palm.x > w * 0.56) {
-            side = 'right'
-          } else if (single.palm.x < w * 0.36) {
-            side = 'left'
+          deduped.push(cand)
+        }
+      }
+
+      // ------------------------------------------------------------------
+      // STRICT ANATOMICAL LEFT vs RIGHT HAND ASSIGNMENT (Zero Screen-Zone Bug!)
+      // Physical Right Hand = ALWAYS rightHand (Geser ONLY, anywhere on screen!)
+      // Physical Left Hand  = ALWAYS leftHand  (Zoom ONLY, anywhere on screen!)
+      // ------------------------------------------------------------------
+      let leftHand: (typeof deduped)[number] | null = null
+      let rightHand: (typeof deduped)[number] | null = null
+
+      if (deduped.length >= 2) {
+        const hA = deduped[0]
+        const hB = deduped[deduped.length - 1]
+        if (hA.mpSide !== hB.mpSide) {
+          leftHand = hA.mpSide === 'left' ? hA : hB
+          rightHand = hA.mpSide === 'right' ? hA : hB
+        } else {
+          // Fallback when two hands are visible simultaneously: screen-left = Left, screen-right = Right
+          leftHand = hA
+          rightHand = hB
+        }
+        lockedSingleSide = null
+        lockedConfidence = 0
+        lastSinglePos = null
+        leftVote = 0
+        rightVote = 0
+        leftConfirmFrames = deduped.some((h) => h.mpSide === 'left' && h.mpScore >= 0.7) ? 3 : 0
+      } else if (deduped.length === 1) {
+        const single = deduped[0]
+        const gapMs = now - lastSingleAt
+        const jumpDist = lastSinglePos
+          ? Math.hypot(single.palm.x - lastSinglePos.x, single.palm.y - lastSinglePos.y)
+          : Infinity
+
+        if (lockedSingleSide === null || gapMs > 550 || (!rightGrabbed && !leftZoomPinched && jumpDist > 290)) {
+          // Fresh hand entering camera
+          lockedSingleSide = single.mpSide
+          lockedConfidence = single.mpScore
+          leftVote = single.mpSide === 'left' ? single.mpScore * 2.5 : 0
+          rightVote = single.mpSide === 'right' ? single.mpScore * 2.5 : 0
+          leftConfirmFrames = single.mpSide === 'left' && single.mpScore >= 0.72 ? 1 : 0
+        } else if (lockedConfidence < 0.76 && single.mpScore >= 0.84 && single.mpSide !== lockedSingleSide) {
+          // Immediately correct a weak edge-of-frame entry guess once the full hand is clearly visible
+          lockedSingleSide = single.mpSide
+          lockedConfidence = single.mpScore
+          leftVote = single.mpSide === 'left' ? 3.0 : 0
+          rightVote = single.mpSide === 'right' ? 3.0 : 0
+          if (lockedSingleSide === 'right') {
+            leftZoomPinched = false
+            velZoom = 0
+            leftConfirmFrames = 0
           } else {
-            side = single.mpSide
+            rightGrabbed = false
+          }
+        } else if (rightGrabbed && now - lastRightSeenAt < 550) {
+          // Absolute lock while dragging with a confirmed Right Hand
+          lockedSingleSide = 'right'
+        } else if (leftZoomPinched && now - lastLeftSeenAt < 550) {
+          // Absolute lock while zooming with a confirmed Left Hand
+          lockedSingleSide = 'left'
+        } else {
+          // Continuous single-hand track: only accumulate high-confidence non-fist anatomical votes
+          // so sideways fists or drag-return swipes NEVER flip Right Hand into Left Hand!
+          if (single.mpSide === lockedSingleSide && single.mpScore > lockedConfidence) {
+            lockedConfidence = single.mpScore
+          }
+          leftVote *= 0.86
+          rightVote *= 0.86
+          if (!single.isFist && single.mpScore >= 0.78) {
+            if (single.mpSide === 'left') leftVote += single.mpScore
+            else rightVote += single.mpScore
+          }
+          if (lockedSingleSide === 'right' && leftVote > rightVote + 4.2) {
+            lockedSingleSide = 'left'
+            lockedConfidence = single.mpScore
+          } else if (lockedSingleSide === 'left' && rightVote > leftVote + 4.2) {
+            lockedSingleSide = 'right'
+            lockedConfidence = single.mpScore
           }
         }
 
-        lastSingleSide = side
+        if (lockedSingleSide === 'left' && single.mpSide === 'left' && single.mpScore >= 0.70) {
+          leftConfirmFrames = Math.min(10, leftConfirmFrames + 1)
+        } else if (lockedSingleSide === 'right') {
+          leftConfirmFrames = 0
+        }
+
         lastSinglePos = { x: single.palm.x, y: single.palm.y }
         lastSingleAt = now
 
-        if (side === 'left') leftHand = single
+        if (lockedSingleSide === 'left') leftHand = single
         else rightHand = single
       } else {
-        if (now - lastSingleAt > 300) {
-          lastSingleSide = null
+        if (now - lastSingleAt > 550) {
+          lockedSingleSide = null
+          lockedConfidence = 0
           lastSinglePos = null
+          leftVote = 0
+          rightVote = 0
+          leftConfirmFrames = 0
         }
       }
 
@@ -1095,18 +1122,27 @@ export function AtlasCanvas({
       if (rightHand) lastRightSeenAt = now
 
       // ------------------------------------------------------------------
-      // 1. OPTIONAL AIR-CLICK ON SIDE/BOTTOM HUD BUTTONS (ONLY when NOT dragging/zooming!)
+      // 1. TEMA GLOBE AIR-CLICK (ONLY after intentional 260ms hover dwell when idle)
       // ------------------------------------------------------------------
       let airTarget: AirTouchTarget | null = null
-      let airHand: (typeof parsed)[number] | null = null
+      let airHand: (typeof deduped)[number] | null = null
 
       if (!rightGrabbed && !leftZoomPinched) {
-        for (const p of parsed) {
+        for (const p of deduped) {
+          if (p.isFist) continue
           const hit = findAirTarget(p.index.x, p.index.y)
           if (hit) {
             airTarget = hit
             airHand = p
-            if (p.pinchRatio < 0.42 && now - lastAirClickAt > 600) {
+            if (hoverTargetId !== hit.id) {
+              hoverTargetId = hit.id
+              hoverTargetSince = now
+            }
+            if (
+              now - hoverTargetSince >= 240 &&
+              p.pinchRatio < 0.42 &&
+              now - lastAirClickAt > 650
+            ) {
               lastAirClickAt = now
               hit.onActivate()
             }
@@ -1114,23 +1150,28 @@ export function AtlasCanvas({
           }
         }
       }
+      if (!airTarget) {
+        hoverTargetId = null
+      }
       emitAirHover(airTarget ? airTarget.id : null)
 
       // ------------------------------------------------------------------
       // 2. LEFT HAND ONLY (Tangan Kiri): PINCH + MOVE UP (Zoom In) / DOWN (Zoom Out)
+      //    HARD ARCHITECTURAL GUARANTEE: velZoom is ZERO whenever Left Hand is not pinching!
       // ------------------------------------------------------------------
       const leftOnHud = airHand !== null && airHand === leftHand
-      if (leftHand && !leftOnHud) {
-        if (!leftZoomPinched && leftHand.pinchRatio < 0.45) {
+      if (leftHand && !leftOnHud && leftConfirmFrames >= 2) {
+        if (!leftZoomPinched && leftHand.isPinch) {
           leftZoomPinched = true
           leftSmoothY = leftHand.zoomY
           lastLeftZoomY = leftHand.zoomY
           leftZoomDir = 0
-        } else if (leftZoomPinched && leftHand.pinchRatio > 0.57) {
+        } else if (leftZoomPinched && leftHand.pinchRatio > 0.56) {
           leftZoomPinched = false
           lastLeftZoomY = null
           leftSmoothY = null
           leftZoomDir = 0
+          velZoom = 0
         }
 
         if (map && leftZoomPinched && leftSmoothY !== null && lastLeftZoomY !== null) {
@@ -1139,28 +1180,28 @@ export function AtlasCanvas({
           lastLeftZoomY = leftSmoothY
 
           // Move UP (dy < 0) -> ZOOM IN (+); Move DOWN (dy > 0) -> ZOOM OUT (-)
-          if (Math.abs(dy) > 0.4) {
+          if (Math.abs(dy) > 0.45) {
             leftZoomDir = dy < 0 ? 1 : -1
-            const targetVZ = Math.max(-0.35, Math.min(0.35, -dy * 0.034))
-            velZoom = velZoom * 0.40 + targetVZ * 0.60
+            const targetVZ = Math.max(-0.34, Math.min(0.34, -dy * 0.034))
+            velZoom = velZoom * 0.38 + targetVZ * 0.62
           } else {
-            velZoom *= 0.72
+            velZoom *= 0.60
+            if (Math.abs(velZoom) < 0.0008) velZoom = 0
           }
+        } else {
+          velZoom = 0
         }
       } else {
         leftZoomPinched = false
         lastLeftZoomY = null
         leftSmoothY = null
         leftZoomDir = 0
-      }
-
-      if (!leftZoomPinched) {
-        velZoom *= 0.84
+        velZoom = 0
       }
 
       // ------------------------------------------------------------------
-      // 3. RIGHT HAND ONLY (Tangan Kanan): PINCH OR FIST + DRAG = GESER / PUTAR 360°
-      //    Release pinch / open hand -> immediately releases so hand can return freely!
+      // 3. RIGHT HAND ONLY (Tangan Kanan): PINCH OR FIST + DRAG = GESER / PUTAR SAJA!
+      //    NEVER touches zoom or pitch — updates center [lng, lat] ONLY!
       // ------------------------------------------------------------------
       const rightOnHud = airHand !== null && airHand === rightHand
       if (rightHand && !rightOnHud) {
@@ -1199,36 +1240,40 @@ export function AtlasCanvas({
       }
 
       if (!rightGrabbed) {
-        velLng *= 0.91
-        velLat *= 0.91
+        velLng *= 0.90
+        velLat *= 0.90
+        if (Math.abs(velLng) < 1e-6) velLng = 0
+        if (Math.abs(velLat) < 1e-6) velLat = 0
       }
 
-      // If user actively grabs or pinches, take over immediately from any button animation
       if (leftZoomPinched || rightGrabbed) {
         isCameraAnimatingRef.current = false
       }
 
-      // Apply camera motion to MapLibre 3D Globe (NEVER fight an active flyTo/easeTo transition!)
-      if (
-        map &&
-        !isCameraAnimatingRef.current &&
-        (Math.abs(velLng) > 1e-6 || Math.abs(velLat) > 1e-6 || Math.abs(velZoom) > 0.0005)
-      ) {
+      // Apply camera motion: ONLY pass zoom/pitch when LEFT hand is actively zooming!
+      const hasPan = Math.abs(velLng) > 1e-6 || Math.abs(velLat) > 1e-6
+      const hasLeftZoom = leftZoomPinched && Math.abs(velZoom) > 0.0005
+      if (map && !isCameraAnimatingRef.current && (hasPan || hasLeftZoom)) {
         const cur = map.getCenter()
         const nextLng = cur.lng + velLng
         const nextLat = Math.max(-84, Math.min(84, cur.lat + velLat))
-        const nextZoom = Math.max(1.15, Math.min(19.5, map.getZoom() + velZoom))
-        const desiredPitch = targetAutoPitch(nextZoom, tilt3DRef.current)
-        const curPitch = map.getPitch()
-        const nextPitch =
-          Math.abs(velZoom) > 0.0005
-            ? curPitch + (desiredPitch - curPitch) * 0.22
-            : curPitch
-        map.jumpTo({
-          center: [nextLng, nextLat],
-          zoom: nextZoom,
-          pitch: nextPitch,
-        })
+
+        if (hasLeftZoom) {
+          const nextZoom = Math.max(1.15, Math.min(19.5, map.getZoom() + velZoom))
+          const desiredPitch = targetAutoPitch(nextZoom, tilt3DRef.current)
+          const curPitch = map.getPitch()
+          const nextPitch = curPitch + (desiredPitch - curPitch) * 0.22
+          map.jumpTo({
+            center: [nextLng, nextLat],
+            zoom: nextZoom,
+            pitch: nextPitch,
+          })
+        } else {
+          // Right-hand pan ONLY: zoom & pitch are NOT touched at all!
+          map.jumpTo({
+            center: [nextLng, nextLat],
+          })
+        }
       }
 
       // ------------------------------------------------------------------
@@ -1261,12 +1306,12 @@ export function AtlasCanvas({
       // ====================================================================
       // RENDER CLEAN HOLOGRAM HAND HUD OVERLAY
       // ====================================================================
-      if (ctx && parsed.length > 0) {
+      if (ctx && deduped.length > 0) {
         if (debugModeRef.current) {
           ctx.save()
           ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)'
           ctx.lineWidth = 1.3
-          for (const p of parsed) {
+          for (const p of deduped) {
             const pts = p.raw.landmarks.map((lm) => landmarkToPx(lm, w, h))
             ctx.beginPath()
             for (const [a, b] of HAND_CONNECTIONS) {

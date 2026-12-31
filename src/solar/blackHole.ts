@@ -74,14 +74,17 @@ const HALO_FRAG = /* glsl */ `
 
 export class BlackHole {
   public readonly group = new THREE.Group()
+  public readonly hitMesh: THREE.Mesh
+  public readonly horizonRadius: number
   private disk: THREE.Mesh
   private halo: THREE.Mesh
   private uTime = { value: 0 }
 
-  constructor(scene: THREE.Scene, position: THREE.Vector3, scale = 1.4) {
+  constructor(scene: THREE.Object3D, position: THREE.Vector3, scale = 1.4) {
     const horizon = 2.3
     const inner = 2.7
     const outer = 9.5
+    this.horizonRadius = horizon * scale
 
     // Event horizon: absolutely black, occludes whatever is behind it
     const hole = new THREE.Mesh(new THREE.SphereGeometry(horizon, 48, 32), new THREE.MeshBasicMaterial({ color: 0x000000, fog: false }))
@@ -118,6 +121,14 @@ export class BlackHole {
     )
     this.halo.position.z = 0.02
     this.group.add(this.halo)
+
+    // Generous invisible raycast hit target so Sagittarius A* is easy to hover & click
+    this.hitMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(outer * 0.72, 20, 16),
+      new THREE.MeshBasicMaterial({ visible: false })
+    )
+    this.hitMesh.name = 'Sagittarius A*'
+    this.group.add(this.hitMesh)
 
     this.group.position.copy(position)
     this.group.scale.setScalar(scale)

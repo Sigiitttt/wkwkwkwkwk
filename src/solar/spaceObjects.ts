@@ -24,10 +24,17 @@ export class SpaceObjects {
 
   // Comet
   private cometHead: THREE.Group
+  public readonly cometCoreMesh: THREE.Mesh
+  public readonly cometHitMesh: THREE.Mesh
   private cometTail: THREE.Points
   private cometTailOffsets: Float32Array
   private cometAngle = 0.4
   private readonly cometTailCount = 140
+
+  // Dwarf Planet Ceres + Asteroid Belt clickable ring
+  public readonly ceresMesh: THREE.Mesh
+  public readonly asteroidHitMesh: THREE.Mesh
+  private ceresAngle = 1.85
 
   // Satellite (child of Earth)
   private satellite: THREE.Group | null = null
@@ -47,15 +54,21 @@ export class SpaceObjects {
   private ufoLightMats: THREE.MeshBasicMaterial[] = []
   private ufoBeam: THREE.Mesh
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Object3D) {
     scene.add(this.root)
     this.buildNebulae()
     this.buildAsteroidBelt()
 
     const comet = this.buildComet()
     this.cometHead = comet.head
+    this.cometCoreMesh = comet.core
+    this.cometHitMesh = comet.hit
     this.cometTail = comet.tail
     this.cometTailOffsets = comet.offsets
+
+    const ceres = this.buildCeresAndBeltHit()
+    this.ceresMesh = ceres.ceresMesh
+    this.asteroidHitMesh = ceres.beltHit
 
     const rocket = this.buildRocket()
     this.rocket = rocket.group
@@ -201,6 +214,61 @@ export class SpaceObjects {
     this.root.add(group)
   }
 
+  private buildCeresAndBeltHit() {
+    // Dwarf Planet Ceres (largest body in the Main Asteroid Belt, r = 31.1, with Occator bright spot)
+    const S = 128
+    const c = document.createElement('canvas')
+    c.width = S * 2
+    c.height = S
+    const ctx = c.getContext('2d')!
+    const img = ctx.createImageData(S * 2, S)
+    for (let y = 0; y < S; y++) {
+      const lat = (0.5 - (y + 0.5) / S) * Math.PI
+      const cl = Math.cos(lat), py = Math.sin(lat)
+      for (let x = 0; x < S * 2; x++) {
+        const lon = ((x + 0.5) / (S * 2)) * Math.PI * 2
+        const px = cl * Math.cos(lon), pz = cl * Math.sin(lon)
+        const n = G.fbm3(px * 4.2 + 3.1, py * 4.2, pz * 4.2, 4)
+        const crater = Math.max(0, G.fbm3(px * 11 + 8, py * 11, pz * 11, 2) - 0.62) * 85
+        // Bright sodium-carbonate salt dome (Occator Crater)
+        const occator = Math.exp(-((px - 0.85) ** 2 + (py - 0.18) ** 2 + (pz - 0.45) ** 2) * 55) * 165
+        const v = Math.min(250, Math.max(38, 72 + n * 76 - crater + occator))
+        const idx = (y * S * 2 + x) * 4
+        img.data[idx] = v
+        img.data[idx + 1] = v * 0.98
+        img.data[idx + 2] = v * 0.96 + occator * 0.15
+        img.data[idx + 3] = 255
+      }
+    }
+    ctx.putImageData(img, 0, 0)
+    const tex = new THREE.CanvasTexture(c)
+    tex.colorSpace = THREE.SRGBColorSpace
+
+    const ceresMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.66, 28, 24),
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.88,
+        metalness: 0.05,
+        emissive: new THREE.Color(0x94a3b8),
+        emissiveIntensity: 0.10,
+      })
+    )
+    ceresMesh.name = 'Sabuk Asteroid'
+    ceresMesh.position.set(Math.cos(this.ceresAngle) * 31.1, 0.25, Math.sin(this.ceresAngle) * 31.1)
+    this.root.add(ceresMesh)
+
+    const beltHit = new THREE.Mesh(
+      new THREE.TorusGeometry(31.2, 1.55, 10, 64),
+      new THREE.MeshBasicMaterial({ visible: false })
+    )
+    beltHit.rotation.x = Math.PI / 2
+    beltHit.name = 'Sabuk Asteroid'
+    this.root.add(beltHit)
+
+    return { ceresMesh, beltHit }
+  }
+
   // ---------------------------------------------------------------- comet
   private buildComet() {
     const head = new THREE.Group()
@@ -209,12 +277,21 @@ export class SpaceObjects {
       new THREE.MeshStandardMaterial({ color: 0x9aa6b8, emissive: 0x6aa7ff, emissiveIntensity: 0.55, roughness: 0.9, flatShading: true })
     )
     core.scale.setScalar(0.62)
+    core.name = 'Komet'
     head.add(core)
     const glow = new THREE.Mesh(
       new THREE.SphereGeometry(1.3, 16, 16),
       new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false })
     )
     head.add(glow)
+
+    const hit = new THREE.Mesh(
+      new THREE.SphereGeometry(2.3, 14, 12),
+      new THREE.MeshBasicMaterial({ visible: false })
+    )
+    hit.name = 'Komet'
+    head.add(hit)
+
     this.root.add(head)
 
     const n = this.cometTailCount
@@ -246,7 +323,7 @@ export class SpaceObjects {
     )
     tail.frustumCulled = false
     this.root.add(tail)
-    return { head, tail, offsets }
+    return { head, core, hit, tail, offsets }
   }
 
   private updateComet(delta: number) {
@@ -278,21 +355,65 @@ export class SpaceObjects {
   }
 
   // ---------------------------------------------------------------- moons & satellite
-  /** Adds small orbiting moons as children of a planet mesh. */
+  /** Adds small orbiting moons as children of a planet holder, optionally named & textured for selection. */
   public attachMoons(
     planet: THREE.Object3D,
-    moons: { radius: number; color: number; orbit: number; speed: number; phase?: number }[]
-  ) {
+    moons: {
+      name?: string
+      radius: number
+      color: number
+      orbit: number
+      speed: number
+      phase?: number
+      texture?: THREE.Texture
+      atmosphereColor?: number
+    }[]
+  ): THREE.Mesh[] {
+    const created: THREE.Mesh[] = []
     moons.forEach((m) => {
       const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(m.radius, 20, 20),
-        new THREE.MeshStandardMaterial({ color: m.color, roughness: 0.9, emissive: m.color, emissiveIntensity: 0.06 })
+        new THREE.SphereGeometry(m.radius, 24, 24),
+        new THREE.MeshStandardMaterial({
+          color: m.texture ? 0xffffff : m.color,
+          map: m.texture ?? null,
+          roughness: 0.82,
+          emissive: new THREE.Color(m.color),
+          emissiveIntensity: 0.08,
+        })
       )
-      mesh.castShadow = SOLAR_QUALITY.SHADOWS // moons throw small shadows onto their planet
+      if (m.name) {
+        mesh.name = m.name
+        // Add generous invisible click proxy child so small orbiting moons are effortless to select
+        const hit = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(m.radius * 2.4, 1.05), 12, 10),
+          new THREE.MeshBasicMaterial({ visible: false })
+        )
+        hit.name = m.name
+        mesh.add(hit)
+      }
+      if (m.atmosphereColor !== undefined) {
+        const haze = new THREE.Mesh(
+          new THREE.SphereGeometry(m.radius * 1.13, 20, 20),
+          new THREE.MeshBasicMaterial({
+            color: m.atmosphereColor,
+            transparent: true,
+            opacity: 0.26,
+            side: THREE.BackSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          })
+        )
+        mesh.add(haze)
+      }
+      mesh.castShadow = SOLAR_QUALITY.SHADOWS
       mesh.receiveShadow = SOLAR_QUALITY.SHADOWS
       planet.add(mesh)
-      this.moons.push({ mesh, orbit: m.orbit, speed: m.speed, phase: m.phase ?? Math.random() * 6 })
+      const phase = m.phase ?? Math.random() * 6
+      mesh.position.set(Math.cos(phase) * m.orbit, 0, Math.sin(phase) * m.orbit)
+      this.moons.push({ mesh, orbit: m.orbit, speed: m.speed, phase })
+      created.push(mesh)
     })
+    return created
   }
 
   /** A tiny satellite with solar panels orbiting the given planet (visible on close focus). */
@@ -597,18 +718,31 @@ export class SpaceObjects {
     this.ship.visible = !manual // first-person: the hull is not visible from inside
   }
 
-  public update(delta: number) {
+  private orbitTime = 0
+
+  public update(delta: number, orbitTimeScale = 1) {
     this.time += delta
+    this.orbitTime += delta * orbitTimeScale
     const t = this.time
+    const ot = this.orbitTime
 
-    if (this.beltGroup) this.beltGroup.rotation.y += 0.02 * delta
+    if (this.beltGroup) this.beltGroup.rotation.y += 0.02 * delta * orbitTimeScale
 
-    this.updateComet(delta)
+    this.ceresAngle += 0.14 * delta * orbitTimeScale
+    this.ceresMesh.position.set(
+      Math.cos(this.ceresAngle) * 31.1,
+      Math.sin(this.ceresAngle * 1.4) * 0.45,
+      Math.sin(this.ceresAngle) * 31.1
+    )
+    this.ceresMesh.rotation.y += 0.6 * delta
 
-    // Moons around their (spinning) parent planets
+    this.updateComet(delta * orbitTimeScale)
+
+    // Moons around their parent planets (respects focus time dilation!)
     this.moons.forEach((m) => {
-      const a = t * m.speed + m.phase
+      const a = ot * m.speed + m.phase
       m.mesh.position.set(Math.cos(a) * m.orbit, Math.sin(a * 0.7) * m.orbit * 0.06, Math.sin(a) * m.orbit)
+      m.mesh.rotation.y = -a + Math.PI * 0.5
     })
     if (this.satellite) {
       const r = this.satellite.userData.orbit as number

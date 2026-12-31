@@ -210,7 +210,7 @@ export function extractHandFeatures(hand: TrackedHand): HandFeatures {
   let palmOrientation: 'facing_camera' | 'facing_away' | 'side' = 'facing_camera'
   if (Math.abs(normalZ) < 0.015) {
     palmOrientation = 'side'
-  } else if (normalZ > 0) {
+  } else if (normalZ < 0) {
     palmOrientation = hand.handedness === 'Right' ? 'facing_camera' : 'facing_away'
   } else {
     palmOrientation = hand.handedness === 'Right' ? 'facing_away' : 'facing_camera'

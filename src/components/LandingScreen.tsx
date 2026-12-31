@@ -67,10 +67,10 @@ const WORLDS: WorldSpec[] = [
     auraPrimary: 'rgba(38, 152, 255, 0.30)',
     auraSecondary: 'rgba(56, 189, 248, 0.20)',
     chips: [
-      { label: '3D ORBIT', sub: 'Trackpad / Mouse', position: 'top-[17%] left-[8%] xl:left-[12%]', delay: '0.3s' },
-      { label: 'DATA NASA', sub: 'Terverifikasi IAU', position: 'top-[16%] right-[8%] xl:right-[12%]', delay: '1.7s' },
-      { label: '9 OBJEK', sub: 'Matahari & Planet', position: 'bottom-[21%] left-[9%] xl:left-[14%]', delay: '2.2s' },
-      { label: 'EVALUASI', sub: 'Uji Pemahaman', position: 'bottom-[20%] right-[9%] xl:right-[14%]', delay: '1.1s' },
+      { label: '7 SKALA KOSMIK', sub: 'Tata Surya → 93M tc', position: 'top-[17%] left-[8%] xl:left-[12%]', delay: '0.3s' },
+      { label: 'DATA VALID', sub: 'NASA · Gaia · Planck', position: 'top-[16%] right-[8%] xl:right-[12%]', delay: '1.7s' },
+      { label: '23 KAJIAN', sub: 'Planet · Laniakea · CMB', position: 'bottom-[21%] left-[9%] xl:left-[14%]', delay: '2.2s' },
+      { label: 'STRUKTUR 3D', sub: 'Belahan Inti & Evaluasi', position: 'bottom-[20%] right-[9%] xl:right-[14%]', delay: '1.1s' },
     ],
   },
   {

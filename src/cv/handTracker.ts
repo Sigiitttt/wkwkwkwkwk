@@ -93,9 +93,10 @@ class HandTrackerService {
         visibility: lm.visibility,
       }))
 
-      // Handedness: In mirrored selfie camera, MediaPipe labels are mirrored
+      // Raw WebRTC video frames are unmirrored while MediaPipe HandLandmarker assumes mirrored
+      // selfie frames, so 'Right' and 'Left' must be swapped to match the user's physical hands.
       const handedness: Handedness =
-        rawHandedness && rawHandedness.categoryName === 'Right' ? 'Right' : 'Left'
+        rawHandedness && rawHandedness.categoryName === 'Right' ? 'Left' : 'Right'
       const score = rawHandedness?.score ?? 0.85
 
       trackedHands.push({
